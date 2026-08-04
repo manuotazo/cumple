@@ -120,7 +120,12 @@
   .footer .fmed{width:50px;height:50px;margin:0 auto 10px;opacity:.8;}
   .footer .fmed svg{width:100%;height:100%;}
   .footer p{font-family:'Cormorant Garamond';font-style:italic;font-size:18px;color:var(--ink-soft);}
+
+  .cfgnotice{position:sticky;top:0;z-index:50;background:#7f342b;color:#fbf6ec;text-align:center;
+    font-family:'EB Garamond',serif;font-size:15px;padding:10px 16px;letter-spacing:.02em;}
 </style>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 </head>
 <body>
 <div class="frameborder"></div>
@@ -251,20 +256,47 @@ function paintLace(){
   document.querySelectorAll('[data-lace]').forEach(el=>{ el.innerHTML=nanduti(col[el.getAttribute('data-lace')]||col.navy); });
 }
 
-/* ---------- RSVP logic ---------- */
-const BOAT_MAX = 19;
-const hasStore = (typeof window !== 'undefined' && window.storage);
-const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2,7);
+/* ---------- RSVP logic (Firebase Firestore) ---------- */
+/* ============ CONFIGURA: pega aquí el objeto firebaseConfig de tu proyecto ============ */
+const firebaseConfig = {
+  apiKey: "AIzaSyCoEnwNfZrfY2VFvB2QbC65YP3JfI0a4Zc",
+  authDomain: "manuotazo-7fec7.firebaseapp.com",
+  projectId: "manuotazo-7fec7",
+  storageBucket: "manuotazo-7fec7.firebasestorage.app",
+  messagingSenderId: "14272988051",
+  appId: "1:14272988051:web:49aff2766d01cc62ae1e66"
+};
+/* ==================================================================================== */
 
-async function getList(key){ if(!hasStore) return []; try{ const r=await window.storage.get(key,true); return r&&r.value?JSON.parse(r.value):[]; }catch(e){ return []; } }
-async function setList(key,arr){ if(!hasStore) return; try{ await window.storage.set(key,JSON.stringify(arr),true); }catch(e){ console.error(e); } }
-async function getMine(key){ if(!hasStore) return null; try{ const r=await window.storage.get(key,false); return r&&r.value?r.value:null; }catch(e){ return null; } }
-async function setMine(key,val){ if(!hasStore) return; try{ if(val===null){ try{ await window.storage.delete(key,false); }catch(e){} } else { await window.storage.set(key,val,false); } }catch(e){ console.error(e); } }
+const BOAT_MAX = 19;
+const configured = !!(firebaseConfig.projectId && firebaseConfig.projectId.indexOf('TU-PROYECTO') === -1);
+let db = null;
+if(configured && window.firebase){
+  try{ firebase.initializeApp(firebaseConfig); db = firebase.firestore(); }
+  catch(e){ console.error(e); }
+}
+
+const state = { asado: [], boat: [] };
+
 function esc(s){ return (s||'').replace(/[<>&]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[c])); }
 function flash(id,txt,ok){ const m=document.getElementById(id); m.textContent=txt; m.className='msg '+(ok?'ok':'err'); setTimeout(()=>{m.className='msg';},4000); }
+function getMine(key){ try{ return localStorage.getItem(key); }catch(e){ return null; } }
+function setMine(key,val){ try{ if(val===null) localStorage.removeItem(key); else localStorage.setItem(key,val); }catch(e){} }
+function tsecs(x){ return (x && x.seconds) ? x.seconds : (x && x.toMillis ? x.toMillis()/1000 : Number.MAX_SAFE_INTEGER); }
+function sortByTime(a,b){ return tsecs(a.created_at) - tsecs(b.created_at); }
 
-async function renderAsado(){
-  const list=await getList('asado_rsvps'); const mineId=await getMine('my_asado');
+async function addRow(event,name,party,bring){
+  const ref = await db.collection('rsvps').add({ event, name, party, bring: bring||null, created_at: firebase.firestore.FieldValue.serverTimestamp() });
+  return ref.id;
+}
+async function delRow(id){ await db.collection('rsvps').doc(id).delete(); }
+async function fetchList(event){
+  const snap = await db.collection('rsvps').where('event','==',event).get();
+  return snap.docs.map(d=>({ id:d.id, ...d.data() })).sort(sortByTime);
+}
+
+function renderAsado(){
+  const list=state.asado; const mineId=getMine('my_asado');
   const heads=list.reduce((s,g)=>s+(g.party||1),0);
   document.getElementById('a_total').textContent=list.length?'· '+heads+' personas':'';
   document.getElementById('a_list').innerHTML=list.length?list.map(g=>`<span class="g">${esc(g.name)}${g.party>1?' <b>+'+(g.party-1)+'</b>':''}</span>`).join(''):'<span class="empty">Aún nadie confirma… sé el primero.</span>';
@@ -273,22 +305,20 @@ async function renderAsado(){
   else { form.style.display=''; conf.innerHTML=''; }
 }
 async function confirmAsado(){
+  if(!db){ flash('a_msg','Falta conectar la base de datos.',false); return; }
   const name=document.getElementById('a_name').value.trim();
   const party=Math.max(1,parseInt(document.getElementById('a_party').value)||1);
   const bring=document.getElementById('a_bring').value.trim();
   if(name.length<2){ flash('a_msg','Escribe tu nombre.',false); return; }
-  const list=await getList('asado_rsvps'); const id=uid();
-  list.push({id,name,party,bring,ts:Date.now()});
-  await setList('asado_rsvps',list); await setMine('my_asado',id);
-  flash('a_msg','¡Listo, te esperamos!',true); renderAsado();
+  try{ const id=await addRow('asado',name,party,bring); setMine('my_asado',id); flash('a_msg','¡Listo, te esperamos!',true); }
+  catch(e){ console.error(e); flash('a_msg','No se pudo guardar, intenta de nuevo.',false); }
 }
 async function cancelAsado(){
-  const mineId=await getMine('my_asado'); let list=await getList('asado_rsvps');
-  list=list.filter(g=>g.id!==mineId); await setList('asado_rsvps',list); await setMine('my_asado',null); renderAsado();
+  const id=getMine('my_asado'); if(id){ try{ await delRow(id); }catch(e){ console.error(e); } } setMine('my_asado',null); renderAsado();
 }
 
-async function renderBoat(){
-  const list=await getList('boat_rsvps'); const mineId=await getMine('my_boat');
+function renderBoat(){
+  const list=state.boat; const mineId=getMine('my_boat');
   const taken=list.reduce((s,g)=>s+(g.party||1),0); const left=Math.max(0,BOAT_MAX-taken);
   document.getElementById('b_left').textContent=left;
   document.getElementById('b_occ').textContent=taken;
@@ -302,23 +332,40 @@ async function renderBoat(){
     if(left===0){ btn.disabled=true; btn.textContent='Cupo lleno'; } else { btn.disabled=false; btn.textContent='Reservar lugar'; inp.max=left; } }
 }
 async function confirmBoat(){
+  if(!db){ flash('b_msg','Falta conectar la base de datos.',false); return; }
   const name=document.getElementById('b_name').value.trim();
   const party=Math.max(1,parseInt(document.getElementById('b_party').value)||1);
   if(name.length<2){ flash('b_msg','Escribe tu nombre.',false); return; }
-  const list=await getList('boat_rsvps'); const taken=list.reduce((s,g)=>s+(g.party||1),0); const left=BOAT_MAX-taken;
-  if(left<=0){ flash('b_msg','Se acaba de llenar el barco.',false); renderBoat(); return; }
-  if(party>left){ flash('b_msg',`Solo quedan ${left} lugar(es). Ajusta el número.`,false); renderBoat(); return; }
-  const id=uid(); list.push({id,name,party,ts:Date.now()});
-  await setList('boat_rsvps',list); await setMine('my_boat',id);
-  flash('b_msg','¡Lugar reservado!',true); renderBoat();
+  try{
+    const fresh=await fetchList('boat'); const taken=fresh.reduce((s,g)=>s+(g.party||1),0); const left=BOAT_MAX-taken;
+    if(left<=0){ flash('b_msg','Se acaba de llenar el barco.',false); return; }
+    if(party>left){ flash('b_msg',`Solo quedan ${left} lugar(es). Ajusta el número.`,false); return; }
+    const id=await addRow('boat',name,party,null); setMine('my_boat',id); flash('b_msg','¡Lugar reservado!',true);
+  }catch(e){ console.error(e); flash('b_msg','No se pudo guardar, intenta de nuevo.',false); }
 }
 async function cancelBoat(){
-  const mineId=await getMine('my_boat'); let list=await getList('boat_rsvps');
-  list=list.filter(g=>g.id!==mineId); await setList('boat_rsvps',list); await setMine('my_boat',null); renderBoat();
+  const id=getMine('my_boat'); if(id){ try{ await delRow(id); }catch(e){ console.error(e); } } setMine('my_boat',null); renderBoat();
 }
 
-async function refreshAll(){ await renderAsado(); await renderBoat(); }
-window.addEventListener('load', ()=>{ paintLace(); refreshAll(); });
+function refreshAll(){ renderAsado(); renderBoat(); }
+function showConfigNotice(){
+  const d=document.createElement('div'); d.className='cfgnotice';
+  d.textContent='⚙️ Falta conectar la base de datos: pega tu objeto firebaseConfig de Firebase en el código.';
+  document.body.prepend(d);
+}
+function listen(){
+  ['asado','boat'].forEach(ev=>{
+    db.collection('rsvps').where('event','==',ev).onSnapshot(snap=>{
+      state[ev] = snap.docs.map(d=>({ id:d.id, ...d.data() })).sort(sortByTime);
+      (ev==='asado'?renderAsado:renderBoat)();
+    }, err=>console.error(err));
+  });
+}
+window.addEventListener('load', ()=>{
+  paintLace();
+  if(!configured || !db){ showConfigNotice(); refreshAll(); return; }
+  listen();
+});
 window.addEventListener('focus', refreshAll);
 </script>
 </body>
